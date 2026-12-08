@@ -1,0 +1,49 @@
+# Temporary: dry run of release.yml build-mtar on a fork. Not part of the PR.
+name: TEMP mtar build test
+'on':
+  push:
+    branches:
+    - test/mtar-build
+  workflow_dispatch: null
+env:
+  NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+jobs:
+  build-mtar:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+    - name: Resolve version (stands in for release-please output)
+      id: ver
+      run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 22
+        cache: npm
+    - name: Install dependencies
+      run: npm ci
+    - name: Install verified MTA build tool
+      shell: bash
+      run: "set -euo pipefail\nmbt_dir=\"$(mktemp -d \"$RUNNER_TEMP/mbt.XXXXXX\")\"\ncurl --fail --silent --show-error --location --retry 3 --retry-all-errors \\\n  --connect-timeout 15 --max-time 120 \\\
+        \n  --header 'Accept: application/octet-stream' \\\n  --output \"$mbt_dir/mbt.tar.gz\" \\\n  https://api.github.com/repos/SAP/cloud-mta-build-tool/releases/assets/713773353\n# Immutable v1.2.51\
+        \ Linux amd64 release asset; no GitHub token is needed.\necho \"6c35294381ee2a7aa9377990a72bddd2a8adec48553dac8d8942bcd6a486cdba  $mbt_dir/mbt.tar.gz\" | sha256sum --check --strict\ntar -xzf \"\
+        $mbt_dir/mbt.tar.gz\" -C \"$mbt_dir\" mbt\n# npx resolves project bins, not arbitrary executables added to PATH.\nln -s \"$mbt_dir/mbt\" node_modules/.bin/mbt\nnpx --no-install mbt --version\n"
+    - name: Validate MTA descriptors
+      run: npm run btp:validate
+    - name: Build MTA archive
+      run: npm run btp:build
+    - name: Inspect MTA archive
+      shell: bash
+      run: "set -euo pipefail\nVERSION=\"${{ steps.ver.outputs.version }}\"\nmtar=\"mta_archives/arc1-mcp_${VERSION}.mtar\"\n[ -f \"$mtar\" ] || { echo \"::error::Expected $mtar was not built\"; ls -la\
+        \ mta_archives || true; exit 1; }\ndeny='\\.env|\\.npmrc|service-key|\\.(key|pem|p12|pfx|pse|jks|keystore)$'\nmembers=\"$(unzip -Z1 \"$mtar\" | grep '/data\\.zip$')\" || { echo \"::error::No <module>/data.zip\
+        \ in $mtar\"; exit 1; }\ntmp=\"$(mktemp -d)\"\nwhile IFS= read -r member; do\n  unzip -p \"$mtar\" \"$member\" > \"$tmp/payload.zip\"\n  entries=\"$(unzip -Z1 \"$tmp/payload.zip\")\"\n  echo \"\
+        $member: $(printf '%s\\n' \"$entries\" | wc -l) entries\"\n  bad=\"$(printf '%s\\n' \"$entries\" | grep -Ei \"$deny\" || true)\"\n  [ -z \"$bad\" ] || { printf '%s\\n' \"$bad\"; echo \"::error::Denied\
+        \ path in $member\"; exit 1; }\ndone <<< \"$members\"\necho \"MTAR=$mtar\" >> \"$GITHUB_ENV\"\n"
+    - name: Upload .mtar as workflow artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: mtar
+        path: ${{ env.MTAR }}
+        if-no-files-found: error
